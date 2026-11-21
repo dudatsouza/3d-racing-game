@@ -14,6 +14,7 @@ from .. import configuracoes as cfg
 from ..graphics.matematica3d import direcao_frente, matriz_lookat
 
 MODOS = ("PERSEGUICAO", "CAPO", "AEREA")
+NOMES_MODOS = {"PERSEGUICAO": "Perseguição", "CAPO": "Capô", "AEREA": "Aérea"}
 CIMA = np.array([0.0, 1.0, 0.0], dtype=np.float32)
 
 
@@ -28,6 +29,10 @@ class Camera:
     def nome_modo(self):
         return MODOS[self.modo]
 
+    @property
+    def nome_exibicao(self):
+        return NOMES_MODOS[self.nome_modo]
+
     def proximo_modo(self):
         self.modo = (self.modo + 1) % len(MODOS)
         self.olho = None  # reposiciona sem transição
@@ -38,10 +43,12 @@ class Camera:
         if self.nome_modo == "PERSEGUICAO":
             f = direcao_frente(self.angulo)
             olho = p - f * cfg.DISTANCIA_CAMERA_ATRAS + CIMA * cfg.ALTURA_CAMERA_PERSEGUICAO
-            alvo = p + f * 4.0 + CIMA * 1.0
+            adiante, _ = carro.pista.ponto_ao_longo(
+                carro.consulta.indice + 12.0 / carro.pista.espacamento, 0)
+            alvo = (p + f * 7.0) * .84 + adiante * .16 + CIMA * 1.1
         elif self.nome_modo == "CAPO":
             inclinacao = np.array([0.0, math.sin(carro.arfagem), 0.0], dtype=np.float32)
-            olho = p + f * (cfg.COMPRIMENTO_CARRO / 2 - 0.3) + CIMA * 1.05
+            olho = p + f * .45 + CIMA * 1.43
             alvo = olho + (f + inclinacao) * 10.0
         else:
             olho = p - f * cfg.DISTANCIA_CAMERA_AEREA + CIMA * cfg.ALTURA_CAMERA_AEREA

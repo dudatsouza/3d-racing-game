@@ -1,12 +1,13 @@
-"""Pista 3D: circuito fechado definido por uma curva de Catmull-Rom.
+"""Pista 3D: circuito fechado definido por uma curva paramétrica (Aula 21).
 
-1. Os pontos de controle (x, altura, z) de configuracoes.py são interpolados por
-   Catmull-Rom fechada (o último trecho liga o último ponto ao primeiro).
+1. Os pontos (x, altura, z) de configuracoes.py são ligados por trechos de Bézier
+   cúbica (polinômios de Bernstein), com tangentes de Hermite calculadas pelos vizinhos,
+   de modo que a curva passa por todos os pontos e fecha o circuito.
 2. A curva é reamostrada por comprimento de arco, gerando N pontos igualmente
    espaçados (centros), cada um com seu referencial local: tangente (frente),
    direita e normal (cima da pista).
-3. A malha 3D é montada "varrendo" uma seção transversal (zebra | asfalto | zebra)
-   ao longo desses referenciais.
+3. A malha 3D é uma superfície gerada por deslocamento ("sweeping", Aula 22): a seção
+   transversal (zebra | asfalto | zebra) é varrida ao longo desses referenciais.
 
 A mesma amostragem serve para física: achar onde o carro está na pista, a
 altura do asfalto, o deslocamento lateral e o progresso da volta.
@@ -19,25 +20,29 @@ import numpy as np
 from .. import configuracoes as cfg
 from ..graphics.matematica3d import normalizar
 from ..graphics.malha import ConstrutorMalha, Malha
+from ..graphics.superficies import curva_bezier
 
 
-def ponto_catmull_rom(p0, p1, p2, p3, t):
-    """Catmull-Rom uniforme: passa por p1 (t=0) e p2 (t=1), tangentes dadas pelos vizinhos."""
-    t2, t3 = t * t, t * t * t
-    return 0.5 * ((2 * p1)
-                  + (-p0 + p2) * t
-                  + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
-                  + (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+def controles_do_trecho(p0, p1, p2, p3):
+    """Pontos de controle da Bézier cúbica que liga p1 a p2.
+
+    A curva passa pelos pontos da pista (interpolação), e a tangente em cada ponto é dada
+    pelos vizinhos, como na forma de Hermite: T1 = (p2 - p0) / 2 e T2 = (p3 - p1) / 2.
+    Na Bézier, a tangente nas pontas é 3 (B1 - B0) e 3 (B3 - B2); daí B1 = p1 + T1 / 3 e
+    B2 = p2 - T2 / 3. Juntando os trechos, a pista fica fechada e suave (tangente contínua)."""
+    return [p1, p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2]
 
 
-def amostrar_catmull_rom_fechada(pontos_controle, amostras_por_trecho):
+def amostrar_curva_fechada(pontos_controle, amostras_por_trecho):
+    """Encadeia uma Bézier cúbica entre cada par de pontos consecutivos (o último volta ao
+    primeiro) e amostra cada trecho em t ∈ [0, 1) com os polinômios de Bernstein."""
     pontos = np.asarray(pontos_controle, dtype=np.float64)
     n = len(pontos)
     t = np.linspace(0.0, 1.0, amostras_por_trecho, endpoint=False)[:, None]
     densos = []
     for i in range(n):
         p0, p1, p2, p3 = pontos[(i - 1) % n], pontos[i], pontos[(i + 1) % n], pontos[(i + 2) % n]
-        densos.append(ponto_catmull_rom(p0, p1, p2, p3, t))
+        densos.append(curva_bezier(controles_do_trecho(p0, p1, p2, p3), t))
     return np.vstack(densos)
 
 
@@ -75,8 +80,8 @@ class ConsultaPista:
 
 
 class Pista:
-    def __init__(self):
-        densos = amostrar_catmull_rom_fechada(cfg.PONTOS_CONTROLE_PISTA, cfg.AMOSTRAS_POR_TRECHO_SPLINE)
+    def __init__(self, pontos=cfg.PONTOS_CONTROLE_PISTA):
+        densos = amostrar_curva_fechada(pontos, cfg.AMOSTRAS_POR_TRECHO_SPLINE)
         centros, self.comprimento = reamostrar_por_comprimento(densos, cfg.ESPACAMENTO_AMOSTRAS)
         self.centros = centros.astype(np.float32)
         self.quantidade = len(self.centros)
@@ -90,7 +95,12 @@ class Pista:
         normais = np.cross(self.direitas, self.tangentes)
         self.normais = (normais / np.linalg.norm(normais, axis=1, keepdims=True)).astype(np.float32)
 
-        self.malha = Malha(*self._gerar_geometria())
+        geometria, asfalto = self._gerar_geometria()
+        self.malha = Malha(*geometria)
+        self.asfalto = Malha(*asfalto)
+
+    def tem_guard_rail(self, indice):
+        return (indice // 30) % 4 != 3
 
     # --- Consultas usadas pela física ---
 
@@ -175,20 +185,28 @@ class Pista:
 
     def _gerar_geometria(self):
         c = ConstrutorMalha()
+        asfalto = ConstrutorMalha()
+        uvs = []
+        repeticoes = max(1, round(self.comprimento / 5))
         meia = cfg.LARGURA_PISTA / 2
         borda = meia + cfg.LARGURA_ZEBRA
 
         for i in range(self.quantidade):
             j = (i + 1) % self.quantidade
 
-            par_asfalto = (i // cfg.AMOSTRAS_POR_LISTRA_ASFALTO) % 2 == 0
             par_zebra = (i // cfg.AMOSTRAS_POR_LISTRA_ZEBRA) % 2 == 0
-            cor_asfalto = cfg.COR_ASFALTO_1 if par_asfalto else cfg.COR_ASFALTO_2
             cor_zebra = cfg.COR_ZEBRA_1 if par_zebra else cfg.COR_ZEBRA_2
 
             self._faixa(c, i, j, -borda, -meia, cor_zebra)
-            self._faixa(c, i, j, -meia, meia, cor_asfalto)
+            self._faixa(asfalto, i, j, -meia, meia, (1.0, 1.0, 1.0))    # cor vem de asfalto.jpg
+            v0, v1 = i * repeticoes / self.quantidade, (i + 1) * repeticoes / self.quantidade
+            uvs.extend(((0, v0), (0, v1), (3, v1), (3, v0)))
             self._faixa(c, i, j, meia, borda, cor_zebra)
+            if not self.tem_guard_rail(i):
+                cascalho = (0.53, 0.45, 0.34) if i % 2 else (0.58, 0.51, 0.41)
+                for lado in (-1, 1):
+                    lat0, lat1 = sorted((lado * borda, lado * (borda + 6)))
+                    self._faixa(c, i, j, lat0, lat1, cascalho, -cfg.AFUNDAMENTO_TERRENO + .025)
 
             if (i // cfg.AMOSTRAS_POR_TRACO_CENTRAL) % 2 == 0:
                 metade_faixa = cfg.LARGURA_FAIXA_CENTRAL / 2
@@ -203,7 +221,8 @@ class Pista:
                 c.adicionar_quad(base_i, base_j, topo_j, topo_i, normal, cfg.COR_ZEBRA_2 if par_zebra else cfg.COR_ASFALTO_2)
 
         self._gerar_linha_de_largada(c)
-        return c.gerar()
+        vertices, indices = asfalto.gerar()
+        return c.gerar(), (np.column_stack((vertices, uvs)), indices)
 
     def _gerar_linha_de_largada(self, c):
         """Quadriculado preto e branco atravessando a pista na amostra 0."""

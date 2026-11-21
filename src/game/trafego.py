@@ -1,7 +1,5 @@
-"""Tráfego: carros 3D que andam devagar ao longo da pista, cada um na sua faixa.
-Sem IA de corrida — só obstáculos para desviar. Um carro de tráfego para se houver
-alguém (jogador ou outro carro) logo à frente na mesma faixa.
-"""
+"""Pilotos rivais: seguem a pista na própria faixa, reduzem nas curvas e freiam
+quando há um carro à frente. Também separa as colisões entre caixas orientadas."""
 
 import math
 
@@ -16,19 +14,25 @@ DISTANCIA_REDUCAO = 22.0
 
 
 class CarroTrafego:
-    def __init__(self, pista, fracao_volta, faixa, modelo):
+    def __init__(self, pista, s_inicial, faixa, modelo, nome='', cor=(1, 1, 1)):
         self.pista = pista
-        self.s_inicial = fracao_volta * pista.quantidade
+        self.nome = nome
+        self.cor = cor
+        self.ritmo = 1.0                # multiplicador do clima (chuva e noite deixam os rivais mais lentos)
+        self.s_inicial = s_inicial
         self.lateral = faixa * cfg.DESLOCAMENTO_FAIXA
         self.velocidade_alvo = cfg.VELOCIDADE_TRAFEGO_DIREITA if faixa > 0 else cfg.VELOCIDADE_TRAFEGO_ESQUERDA
+        self.velocidade_alvo *= 1.4
         self.modelo = modelo
         self.reiniciar()
 
     def reiniciar(self):
         self.s = self.s_inicial         # posição ao longo da pista, em amostras
-        self.velocidade = self.velocidade_alvo
+        self.velocidade = 0.0
         self.giro_rodas = 0.0
         self.atingido = False
+        self.freando = False
+        self.chegada = None             # tempo de prova em que cruzou a linha pela última vez
         self._atualizar_pose()
 
     def _atualizar_pose(self):
@@ -50,21 +54,26 @@ class CarroTrafego:
             longitudinal, lateral = self.distancia_a_frente(posicao)
             if 0.0 < longitudinal < DISTANCIA_REDUCAO and abs(lateral) < cfg.LARGURA_CARRO * 1.2:
                 fator = min(fator, max(0.0, (longitudinal - DISTANCIA_PARADA) / (DISTANCIA_REDUCAO - DISTANCIA_PARADA)))
-        self.velocidade = self.velocidade_alvo * fator
+        _, frente = self.pista.ponto_ao_longo(self.s, self.lateral)
+        _, frente_adiante = self.pista.ponto_ao_longo(self.s + 22 / self.pista.espacamento, self.lateral)
+        curva = float(np.linalg.norm(frente - frente_adiante))
+        alvo = self.velocidade_alvo * self.ritmo * min(fator, 1 / (1 + 2.6 * curva))
+        self.freando = alvo < self.velocidade - .15
+        self.velocidade += float(np.clip(alvo - self.velocidade, -8 * dt, 3 * dt))
 
         self.s += self.velocidade * dt / self.pista.espacamento
         self.giro_rodas += self.velocidade * dt / cfg.RAIO_RODA
         self._atualizar_pose()
 
-    def desenhar(self, programa):
-        self.modelo.desenhar(programa, matriz_pose(self.posicao, self.angulo_direcao, self.arfagem),
-                             self.giro_rodas)
+    def quadro(self):
+        pose = matriz_pose(self.posicao, self.angulo_direcao, self.arfagem)
+        return self.modelo, pose, self.giro_rodas, 0.0, self.posicao.copy(), self.freando
 
 
 def carregar_trafego(pista):
-    modelos = [ModeloCarro(cor) for cor in cfg.CORES_CARROS_TRAFEGO]
-    return [CarroTrafego(pista, fracao, faixa, modelos[i % len(modelos)])
-            for i, (fracao, faixa) in enumerate(cfg.POSICOES_TRAFEGO)]
+    grid = ((8, -1, (.13, .67, .43)), (16, 1, (.72, .35, .84)))
+    return [CarroTrafego(pista, 2 + metros / pista.espacamento, faixa, ModeloCarro(cor), nome, cor)
+            for (metros, faixa, cor), nome in zip(grid, cfg.NOMES_RIVAIS)]
 
 
 def atualizar_trafego(lista_trafego, carro, dt):
@@ -74,25 +83,33 @@ def atualizar_trafego(lista_trafego, carro, dt):
 
 
 def verificar_colisoes(carro, lista_trafego):
-    """Teste de caixa orientada no plano XZ: o jogador é levado para o referencial do
-    carro de tráfego e comparado com as dimensões somadas dos dois carros."""
+    """Separa as caixas orientadas dos carros no plano XZ."""
     houve_colisao = False
+    frente_carro = carro.frente
+    lado_carro = np.array([-frente_carro[2], 0, frente_carro[0]])
     for veiculo in lista_trafego:
-        longitudinal, lateral = veiculo.distancia_a_frente(carro.posicao)
-        if abs(lateral) < cfg.LARGURA_CARRO and abs(longitudinal) < cfg.COMPRIMENTO_CARRO:
+        rel = carro.posicao - veiculo.posicao
+        if np.hypot(rel[0], rel[2]) > cfg.DISTANCIA_REARME_COLISAO:
+            veiculo.atingido = False
+            continue
+        frente = direcao_frente(veiculo.angulo_direcao)
+        lado = np.array([-frente[2], 0, frente[0]])
+        menor = float('inf')
+        normal = frente
+        for eixo in (frente, lado, frente_carro, lado_carro):
+            distancia = float(rel @ eixo)
+            largura = (abs(lado @ eixo) + abs(lado_carro @ eixo)) * cfg.LARGURA_CARRO / 2
+            comprimento = (abs(frente @ eixo) + abs(frente_carro @ eixo)) * cfg.COMPRIMENTO_CARRO / 2
+            penetracao = largura + comprimento - abs(distancia)
+            if penetracao <= 0:
+                break
+            if penetracao < menor:
+                menor, normal = penetracao, eixo * math.copysign(1, distancia)
+        else:
+            carro.posicao += normal * menor
             if not veiculo.atingido:
                 carro.velocidade *= cfg.FATOR_PENALIDADE_COLISAO
+                carro.velocidade_lateral *= .35
                 veiculo.atingido = True
                 houve_colisao = True
-            # Separa os carros pelo eixo de menor penetração para não atravessarem um ao outro
-            frente = direcao_frente(veiculo.angulo_direcao)
-            direita = np.array([-frente[2], 0.0, frente[0]], dtype=np.float32)
-            penetracao_lateral = cfg.LARGURA_CARRO - abs(lateral)
-            penetracao_longitudinal = cfg.COMPRIMENTO_CARRO - abs(longitudinal)
-            if penetracao_lateral < penetracao_longitudinal:
-                carro.posicao += direita * penetracao_lateral * math.copysign(1.0, lateral)
-            else:
-                carro.posicao += frente * penetracao_longitudinal * math.copysign(1.0, longitudinal)
-        elif math.hypot(longitudinal, lateral) > cfg.DISTANCIA_REARME_COLISAO:
-            veiculo.atingido = False
     return houve_colisao
