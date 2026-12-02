@@ -13,6 +13,7 @@
 
 <b>
   Maria Eduarda Teixeira Souza<br>
+  João Paulo da Cunha Faria<br>
 </b>
 
 <br>
@@ -290,6 +291,10 @@ O trabalho foi desenvolvido e testado no ambiente abaixo:
   [![Gmail][gmail-badge]][gmail-autor1]
   [![Linkedin][linkedin-badge]][linkedin-autor1]
   [![Telegram][telegram-badge]][telegram-autor1]
+
+  <br><br>
+     <i>João Paulo da Cunha Faria - Graduando - 8º Período de Engenharia de Computação @ UFCIMG</i>
+  <br><br>
 
 </div>
 
